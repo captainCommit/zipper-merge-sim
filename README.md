@@ -16,6 +16,12 @@ itself. The project has three kinds of driver:
 
 There is a desktop window for all of it, and command-line scripts for each piece.
 
+![The simulator window: settings and live charts on top, the road below](docs/gui.png)
+
+*2,000 cars/h, 60% rule-followers (blue) and 40% opportunists (red). Rule-followers
+queue in the open lane; opportunists drive down the emptier closing lane and signal
+(yellow outline) to push in near the closure.*
+
 ## Contents
 
 - [Getting started](#getting-started)
