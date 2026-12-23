@@ -43,6 +43,9 @@ class Action:
 
 class Driver:
     name = "driver"
+    # How much harder than the road's safe limit (m/s^2) this driver will make the car
+    # behind brake when it pushes into a gap. 0 for everyone but opportunists.
+    pushiness = 0.0
 
     def decide(self, obs: Observation) -> Action:
         raise NotImplementedError
@@ -104,23 +107,29 @@ SCRIPTED = {d.name: d for d in (EarlyMerge, LateMerge, Zipper)}
 class Temperament(Driver):
     """One dial, opportunism, from 0 (rule-follower) to 1 (opportunist).
 
-    Rule-follower: leaves the closing lane at the first sign, waits in the open-lane
-    queue however slow it is, and lets one car in.
+    Rule-follower: leaves the closing lane at the first sign, or earlier at the back of
+    the queue as soon as it sees the open lane ahead queueing; waits in that queue however
+    slow it is, and lets one car in.
     Opportunist: drives the closing lane to its end, moves into it from the open lane
-    to get past the queue, and lets nobody in.
-    Between the two, the merge point and the eagerness to jump the queue slide with
-    the dial, and the chance of being a driver who lets someone in is 1 - opportunism.
+    to get past the queue, pushes into gaps that make the car behind brake hard,
+    and lets nobody in.
+    Between the two, the merge point, how slow the queue ahead must be before joining it,
+    the eagerness to jump the queue and the pushiness slide with the dial, and the chance
+    of being a driver who lets someone in is 1 - opportunism.
     """
     sign_distance = 700.0
     late_signal = 200.0
     jump_margin = 2.0     # m/s faster the other lane must be, for a full opportunist
     jump_room = 100.0     # only jump if this much road is left before my own merge point
+    queue_speed = 6.0     # m/s: a rule-follower joins an open lane moving slower than this
+    max_pushiness = 3.0   # m/s^2 beyond the safe limit, for a full opportunist
 
     def __init__(self, opportunism: float, courteous: bool = True, name: str | None = None):
         if not 0.0 <= opportunism <= 1.0:
             raise ValueError("opportunism must be between 0 and 1")
         self.opportunism = opportunism
         self.courteous = courteous
+        self.pushiness = self.max_pushiness * opportunism
         self.name = name or f"opportunism {opportunism:.2f}"
 
     @classmethod
@@ -134,14 +143,22 @@ class Temperament(Driver):
         late = max(30.0, 6.0 * speed)   # enough road to finish the manoeuvre
         return (1 - o) * self.sign_distance + o * late
 
+    def joins_below(self):
+        """Speed (m/s) under which I see the open lane as a queue to join the back of."""
+        return (1 - self.opportunism) ** 2 * self.queue_speed
+
     def decide(self, obs):
         o, d = self.opportunism, obs.distance_to_closure
         merge_at = self.merge_distance(obs.speed)
         if obs.lane == CLOSING_LANE:
-            return Action(signal=d <= max(merge_at, o * self.late_signal),
-                          change_lane=d <= merge_at)
+            # The back of a queue in the open lane: join it now rather than drive past it.
+            queue_ahead = obs.other_lane_speed_ahead < self.joins_below()
+            go = d <= merge_at or queue_ahead
+            return Action(signal=go or d <= o * self.late_signal, change_lane=go)
         # In the open lane: jump into the closing lane if it is moving faster.
+        # A queue I would join from the other lane is not one I jump out of.
         if (o > 0 and not obs.changing and d > merge_at + self.jump_room
+                and obs.lane_speed_ahead >= self.joins_below()
                 and obs.other_lane_speed_ahead - obs.lane_speed_ahead >= self.jump_margin / o):
             return Action(change_lane=True)
         return Action(give_way=self.courteous and obs.yields_given < 1)

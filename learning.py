@@ -2,6 +2,7 @@
 
 The reward covers only the driver's own trip. It says nothing about when to merge.
 """
+import math
 import random
 from dataclasses import dataclass
 
@@ -54,10 +55,12 @@ class Costs:
     tailgating_headway: float = 0.5
 
 
-def advance(sim: Simulation, car, costs: Costs):
+def advance(sim: Simulation, car, costs: Costs, log: dict | None = None):
     """Run to the next decision. Returns (seconds of delay, cost, finished, crashed).
 
-    Delay adds up to the trip time minus the time on an empty road.
+    Delay adds up to the trip time minus the time on an empty road. If log is given,
+    the distance to the closure when the car first starts leaving the closing lane
+    is put in log["merge_distance"].
     """
     cfg = sim.cfg
     delay = extra = 0.0
@@ -66,6 +69,8 @@ def advance(sim: Simulation, car, costs: Costs):
         sim.step()
         if car.changing and not was_changing:
             extra += costs.lane_change
+            if log is not None and car.lane == CLOSING_LANE:
+                log.setdefault("merge_distance", cfg.closure_x - car.x)
         delay += cfg.dt - (car.x - old_x) / car.desired_speed
         extra += costs.braking * cfg.dt * max(0.0, -car.accel - cfg.comfort_decel) ** 2
         if car.x >= cfg.road_end:
@@ -154,12 +159,15 @@ class MergeEnv(gym.Env):
             if self.car in self.sim.cars:
                 break
         self.started = self.sim.time
+        # What the trip looked like, reported when it ends; for watching training only.
+        self.trip = {"delay": 0.0, "from_entry": self.car.x < 50.0, "flow": self.sim.cfg.flow}
         return encode(self.sim.observe(self.car)), {}
 
     def step(self, choice):
         car = self.car
         car.driver.action = decode(choice, car.desired_speed)
-        _, cost, finished, crashed = advance(self.sim, car, self.costs)
+        delay, cost, finished, crashed = advance(self.sim, car, self.costs, self.trip)
+        self.trip["delay"] += delay
         timed_out = self.sim.time - self.started >= self.MAX_TRIP
         if finished or crashed:
             obs = np.zeros(OBS_SIZE, np.float32)
@@ -167,7 +175,11 @@ class MergeEnv(gym.Env):
             obs = encode(self.sim.observe(car))
             if timed_out:
                 self.sim = None     # leave this car behind and start afresh
-        return obs, -cost * self.REWARD_SCALE, finished or crashed, timed_out, {}
+        info = {}
+        if finished or crashed or timed_out:
+            info["trip"] = {**self.trip, "crashed": crashed, "finished": finished,
+                            "merge_distance": self.trip.get("merge_distance", math.nan)}
+        return obs, -cost * self.REWARD_SCALE, finished or crashed, timed_out, info
 
 
 def env_worker(pipe, seed):
@@ -182,7 +194,8 @@ def env_worker(pipe, seed):
                 continue
             obs, reward, ended, cut, info = env.step(choice)
             if ended or cut:
-                info = {"terminal_observation": obs, "TimeLimit.truncated": cut and not ended}
+                info = {**info, "terminal_observation": obs,
+                        "TimeLimit.truncated": cut and not ended}
                 obs, _ = env.reset()
             pipe.send((obs, reward, ended or cut, info))
     except (EOFError, OSError):
@@ -197,15 +210,47 @@ class LearnedDriver(Driver):
         with np.load(path) as data:
             self.layers = [(data[f"w{i}"], data[f"b{i}"]) for i in range(len(data.files) // 2)]
 
-    def choose(self, x):
+    def scores(self, x):
+        column = (slice(None),) + (None,) * (x.ndim - 1)   # biases broadcast over columns
         for w, b in self.layers[:-1]:
-            x = np.tanh(w @ x + b)
+            x = np.tanh(w @ x + b[column])
         w, b = self.layers[-1]
-        scores = np.split(w @ x + b, np.cumsum(ACTION_SIZES)[:-1])
-        return [int(s.argmax()) for s in scores]
+        return np.split(w @ x + b[column], np.cumsum(ACTION_SIZES)[:-1], axis=0)
+
+    def choose(self, x):
+        return [int(s.argmax()) for s in self.scores(x)]
+
+    def probabilities(self, x):
+        """Chance of each option, per choice. x may be one observation or a column of them."""
+        out = []
+        for s in self.scores(x):
+            e = np.exp(s - s.max(axis=0))
+            out.append(e / e.sum(axis=0))
+        return out
 
     def decide(self, obs):
         return decode(self.choose(encode(obs)), obs.desired_speed)
 
     def __deepcopy__(self, memo):
         return self     # holds no per-car state, so copies of the traffic can share it
+
+
+def merge_map(driver: LearnedDriver, distances, speeds, desired_speed=22.0):
+    """How likely the driver is to move out of the closing lane, at each distance to the
+    closure (columns) and speed of traffic in both lanes (rows).
+
+    The traffic is made up: both lanes move at the same speed with ordinary gaps, so the
+    only thing that changes is where the car is and how congested the road is.
+    """
+    rows = []
+    for v in speeds:
+        gap = 2.0 + 1.5 * v
+        obs = [encode(Observation(
+            speed=v, desired_speed=desired_speed, lane=CLOSING_LANE, changing=False,
+            distance_to_closure=d, front_gap=gap, front_speed=v, rear_gap=gap, rear_speed=v,
+            other_front_gap=gap, other_front_speed=v, other_rear_gap=gap, other_rear_speed=v,
+            lane_speed_ahead=v, other_lane_speed_ahead=v, signal_ahead=False, yields_given=0))
+            for d in distances]
+        lane = driver.probabilities(np.stack(obs, axis=1))[0]
+        rows.append(lane[LANE_CHOICES.index((True, True))])
+    return np.array(rows)

@@ -113,13 +113,21 @@ All settings are in `config.py`, in metres and seconds.
 
 | | Rule-follower (0) | Opportunist (1) |
 |---|---|---|
-| In the closing lane | merges at the first sign, 700 m out | drives to the end, merges in the last ~30-130 m |
+| In the closing lane | merges at the first sign, 700 m out, or earlier at the back of the queue as soon as it sees one | drives to the end, merges in the last ~30-130 m |
 | In the open lane | waits in the queue however slow it is | jumps into the closing lane to pass the queue |
+| Pushing into a gap | only if the car behind need brake no harder than the safe limit (3 m/s²) | accepts making it brake up to 3 m/s² harder |
 | Lets a car in | yes, one | no |
 
-Between the two, the merge point slides linearly. Jumping the queue needs the closing
-lane to be faster by 2 m/s divided by opportunism, so at 0.5 it must be 4 m/s faster.
-The chance of being a driver who lets someone in is 1 - opportunism.
+Between the two, the merge point slides linearly. A driver joins the back of the queue
+when the open lane ahead is slower than 6 m/s × (1 - opportunism)², so middle drivers
+(0.5) only join a queue that is nearly stopped, and opportunists never do. Jumping the
+queue needs the closing lane to be faster by 2 m/s divided by opportunism, and is
+skipped if the queue is one the driver would join anyway. Pushiness is
+3 m/s² × opportunism. The chance of being a driver who lets someone in is 1 - opportunism.
+
+With mostly rule-followers this gives the familiar picture: a long queue in the open
+lane, a nearly empty closing lane beside it, and opportunists driving past the queue and
+pushing in near the front.
 
 `Mix(rule_followers, middle, opportunists)` sets the share of each type on the road.
 Middle drivers are at opportunism 0.5 (`--middle` changes it). `vibe.py mix` reports
@@ -152,21 +160,34 @@ each type's own delay, so you can see who gains and who pays.
 - **delay s** covers only cars that finished. When traffic exceeds capacity, many have
   not, so compare **cars/h** instead.
 - **jumps/h**: moves from the open lane into the closing lane.
+- **places lost** (per type): how many places a kind of driver loses, on average, between
+  arriving and passing the closure, compared with first come, first served. Positive
+  means later arrivals got through first; negative means the driver gained places.
 
 ## First results
 
 From the temperament sweeps in `vibe_dial.csv` and `vibe_mix.csv` (3 seeds of 20
-simulated minutes each, so throughput varies by about ±40 cars/h between runs). These
-are early and worth rerunning with more seeds before relying on them. At 2,000 cars/h,
-which is above what the merge can carry:
+simulated minutes each, so throughput varies by about ±40 cars/h between runs), rerun on
+2026-12-23 after rule-followers learned to join the back of the queue and opportunists to
+push in. At 2,000 cars/h, which is above what the merge can carry:
 
-- **A road of opportunists is the worst road.** Everyone at opportunism 1 gets about
-  1,400 cars/h through, against about 1,600 for everyone at 0.
-- **Opportunism pays for the individual.** On a road split half and half between the
-  two extremes, opportunists are delayed about 156 s and rule-followers about 194 s.
+| Rule-followers / opportunists | Cars/h | Rule-follower delay | Opportunist delay | Places lost: rule / opport. |
+|---|---|---|---|---|
+| 100% / 0% | 1,747 | 87 s | - | 0 / - |
+| 75% / 25% | 1,616 | 144 s | 100 s | +6 / -17 |
+| 50% / 50% | 1,424 | 199 s | 170 s | +7 / -6 |
+| 0% / 100% | 1,448 | - | 139 s | - / 0 |
+
+- **An orderly road of rule-followers is the best road**: most cars through, least delay.
+- **A quarter of opportunists costs everyone**: about 130 cars/h fewer get through, and
+  rule-followers wait almost a minute longer, while each opportunist passes about 17 cars.
   Each driver gains by pushing in, and the road as a whole loses: a social dilemma.
-- **A road split between the two extremes is the worst mix**, worse than either all
-  rule-followers or mostly middle drivers.
+- The more opportunists there are, the less each gains, because they queue behind
+  each other in the closing lane.
+
+(An earlier version of the model, where rule-followers waited until the sign and nobody
+pushed in, found the opposite: a little opportunism helped. That came from rule-followers
+crawling along the closing lane beside a queue they could not get into.)
 
 The learning driver's results are not in yet; see below.
 
@@ -190,9 +211,10 @@ The learning driver's results are not in yet; see below.
 ## Status and simplifications
 
 **Status.** The traffic model, scripted drivers, temperaments, sweeps and window work.
-Training of the learning driver (seeds 0-2) is part-way through, at about 44% of 1M
-decisions; resume it with `python train.py --seed N --resume` or from the Training tab.
-Early snapshots rarely move over before the last ~200 m.
+Seed 0 of the learning driver is fully trained (`models/driver_seed0.npz`); it usually
+starts its merge 600-700 m before the closure. Seeds 1 and 2 are at about 44% of 1M
+decisions; resume them with `python train.py --seed N --resume` or from the Training tab.
+The learner trains among the scripted drivers, so the temperament changes do not affect it.
 
 **Simplifications.**
 

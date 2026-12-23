@@ -135,6 +135,33 @@ class TemperamentTest(unittest.TestCase):
                     self.assertEqual(set(sim.metrics.delay_by_type()),
                                      {t for t, s in zip(Mix.TYPES, shares) if s})
 
+    def test_a_few_opportunists_pass_the_rule_followers_queue(self):
+        # Rule-followers queue in the open lane; the closing lane stays nearly empty and
+        # fast, so opportunists overtake the queue and push in ahead of it.
+        sim = Simulation(Config(flow=2000), Mix(0.8, 0, 0.2), 0, 480)
+        speeds = {OPEN_LANE: [], CLOSING_LANE: []}
+        for _ in range(9000):
+            sim.step()
+            if sim.time > 480 and sim.steps % 10 == 0:
+                for car in sim.cars:
+                    if 300 <= car.x < 700:
+                        speeds[car.lane].append(car.speed)
+        open_speed, closing_speed = (sum(v) / len(v) for v in speeds.values())
+        self.assertGreater(closing_speed, open_speed + 3)
+        places = sim.metrics.places_lost_by_type()
+        self.assertGreater(places["rule-follower"], 0)
+        self.assertLess(places["opportunist"], -5)
+        self.assertEqual(sim.metrics.summary(sim.time)["crashes"], 0)
+
+    def test_places_lost_is_zero_for_first_come_first_served(self):
+        m = Metrics(Config())
+        for i, name in enumerate(["a", "b", "a", "b"]):
+            car = SimpleNamespace(id=i, lane=OPEN_LANE, target_lane=None, accel=0.0,
+                                  x=Config().closure_x + 1,
+                                  driver=SimpleNamespace(name=name))
+            m.moved(1.0, car, Config().closure_x - 1)
+        self.assertEqual(m.places_lost_by_type(), {"a": 0.0, "b": 0.0})
+
 
 if __name__ == "__main__":
     unittest.main()

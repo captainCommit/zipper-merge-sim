@@ -21,6 +21,8 @@ class Metrics:
         self.hard_brakes = 0
         self.jumps = 0              # moves from the open lane into the closing lane
         self.delays_by_type = {}    # by driver name; for comparing kinds of driver only
+        self.shifts_by_type = {}    # order passing the closure minus order of arrival
+        self._passed = 0
         self._zone_lane = {}
         self._braking = set()
         self._zone_counts = [0, 0]
@@ -44,6 +46,10 @@ class Metrics:
             lane = self._zone_lane.pop(car.id, car.lane)
             if t >= self.warmup:
                 self.passages.append((t, lane))
+                # Ids are handed out in order of arrival.
+                name = getattr(car.driver, "name", "driver")
+                self.shifts_by_type.setdefault(name, []).append(self._passed - car.id)
+            self._passed += 1
         if car.accel < -cfg.hard_brake:
             if car.id not in self._braking and t >= self.warmup:
                 self.hard_brakes += 1
@@ -113,6 +119,16 @@ class Metrics:
     def delay_by_type(self):
         """Average delay of the cars that finished, by kind of driver."""
         return {name: average(d) for name, d in self.delays_by_type.items()}
+
+    def places_lost_by_type(self):
+        """How many places each kind of driver lost, on average, between arriving and
+        passing the closure: positive means cars that arrived later got through first.
+        Measured against the average of all drivers, so first come, first served is 0."""
+        everyone = [s for shifts in self.shifts_by_type.values() for s in shifts]
+        if not everyone:
+            return {}
+        base = average(everyone)
+        return {name: average(s) - base for name, s in self.shifts_by_type.items()}
 
     def summary(self, now):
         hours = (now - self.warmup) / 3600

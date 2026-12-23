@@ -28,6 +28,9 @@ COLUMNS = [("throughput", "cars/h", ".0f"), ("delay", "delay s", ".0f"),
 # Delay of each kind of driver, in seconds.
 TYPE_COLUMNS = [(f"delay {t}", h, ".0f")
                 for t, h in zip(Mix.TYPES, ("rule s", "middle s", "opport. s"))]
+# Places lost between arriving and passing the closure; negative means gained.
+TYPE_COLUMNS += [(f"places {t}", h, "+.0f")
+                 for t, h in zip(Mix.TYPES, ("rule lost", "mid. lost", "opp. lost"))]
 
 
 def run_one(job):
@@ -41,8 +44,10 @@ def run_one(job):
     sim = Simulation(Config(flow=flow), make_driver, seed, warmup)
     result = sim.run(duration)
     by_type = sim.metrics.delay_by_type()
+    places = sim.metrics.places_lost_by_type()
     return {"setting": label, "flow": flow, "seed": seed, **result,
-            **{f"delay {t}": by_type.get(t, math.nan) for t in Mix.TYPES}}
+            **{f"delay {t}": by_type.get(t, math.nan) for t in Mix.TYPES},
+            **{f"places {t}": places.get(t, math.nan) for t in Mix.TYPES}}
 
 
 def mixes(step, middle):

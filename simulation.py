@@ -201,6 +201,8 @@ class Simulation:
         self._index()   # so the next car this step sees the space is taken
 
     def _safe_to_change(self, car, lane):
+        """Whether the gap is big enough. A pushy driver accepts making the car behind
+        brake harder than the safe limit."""
         cfg = self.cfg
         ahead, behind = self.neighbours(car, lane)
         if ahead:
@@ -209,7 +211,8 @@ class Simulation:
                 return False
         if behind:
             gap = self._gap(behind, car)
-            if gap < cfg.merge_min_gap or idm_accel(behind, gap, car.speed, cfg) < -cfg.safe_decel:
+            limit = cfg.safe_decel + car.driver.pushiness
+            if gap < cfg.merge_min_gap or idm_accel(behind, gap, car.speed, cfg) < -limit:
                 return False
         return True
 

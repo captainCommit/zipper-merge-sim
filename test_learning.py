@@ -10,7 +10,7 @@ import evaluate
 from config import CLOSING_LANE, Config
 from drivers import FixedMerge, LateMerge, Zipper
 from learning import (ACTION_SIZES, OBS_SIZE, Costs, LearnedDriver, MergeEnv, advance, decode,
-                      next_entrant)
+                      merge_map, next_entrant)
 from simulation import Simulation
 
 
@@ -80,6 +80,43 @@ class LearningTest(unittest.TestCase):
             path = os.path.join(folder, "driver.npz")
             np.savez(path, w0=np.zeros((8, OBS_SIZE)), b0=np.array([0, 0, 1, 0, 1, 0, 1, 0.0]))
             self.assertEqual(LearnedDriver(path).choose(np.zeros(OBS_SIZE)), [2, 1, 0])
+
+    def test_probabilities_match_choices_and_work_on_columns(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "driver.npz")
+            rng = np.random.default_rng(0)
+            np.savez(path, w0=rng.normal(size=(5, OBS_SIZE)), b0=rng.normal(size=5),
+                     w1=rng.normal(size=(8, 5)), b1=rng.normal(size=8))
+            driver = LearnedDriver(path)
+            x = rng.normal(size=(OBS_SIZE, 4))
+            together = driver.probabilities(x)
+            for j in range(4):
+                alone = driver.probabilities(x[:, j])
+                for a, b in zip(alone, together):
+                    np.testing.assert_allclose(a, b[:, j])
+                    self.assertAlmostEqual(a.sum(), 1.0)
+                self.assertEqual([int(p.argmax()) for p in alone], driver.choose(x[:, j]))
+            grid = merge_map(driver, np.linspace(0, 1000, 6), [0, 10, 20])
+            self.assertEqual(grid.shape, (3, 6))
+            self.assertTrue(((grid >= 0) & (grid <= 1)).all())
+
+    def test_each_trip_reports_what_happened(self):
+        env = MergeEnv()
+        env.reset(seed=3)
+        trips = []
+        while len(trips) < 3:
+            _, _, ended, cut, info = env.step((2, 0, 0))   # merge when possible
+            if ended or cut:
+                trips.append(info["trip"])
+                env.reset()
+            else:
+                self.assertNotIn("trip", info)
+        for trip in trips:
+            self.assertTrue(trip["finished"])
+            self.assertFalse(trip["crashed"])
+            if trip["from_entry"]:
+                self.assertGreater(trip["merge_distance"], 150)   # merged early, as told
+            self.assertTrue(np.isfinite(trip["delay"]))
 
 
 if __name__ == "__main__":
